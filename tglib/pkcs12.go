@@ -19,8 +19,33 @@ import (
 	"os/exec"
 )
 
-// GeneratePKCS12FromFiles generates a full PKCS certificate based on the input keys.
-func GeneratePKCS12FromFiles(out, certPath, keyPath, caPath, passphrase string) error {
+// GeneratePKCS12FromFiles generates a full PKCS certificate based on the
+// input files. The private key is passed as PEM bytes because openssl cannot
+// decrypt an encrypted key file without -passin and cannot read the CSA
+// envelope format.
+func GeneratePKCS12FromFiles(out, certPath string, keyPEM []byte, caPath, passphrase string) error {
+
+	// Some install like Docker Scratch doesn't have /tmp folder
+	if _, err := os.Stat("/tmp"); os.IsNotExist(err) {
+		if err = os.Mkdir("/tmp", 0750); err != nil {
+			return fmt.Errorf("unable to create non-existing temp folder: %w", err)
+		}
+	}
+
+	tmpkey, err := os.CreateTemp("", "tmpkey")
+	if err != nil {
+		return err
+	}
+
+	// #nosec G307
+	defer os.Remove(tmpkey.Name()) // nolint: errcheck
+
+	// #nosec G307
+	defer tmpkey.Close() // nolint: errcheck
+
+	if _, err = tmpkey.Write(keyPEM); err != nil {
+		return err
+	}
 
 	/* #nosec */
 	return exec.Command(
@@ -28,7 +53,7 @@ func GeneratePKCS12FromFiles(out, certPath, keyPath, caPath, passphrase string) 
 		"pkcs12",
 		"-export",
 		"-out", out,
-		"-inkey", keyPath,
+		"-inkey", tmpkey.Name(),
 		"-in", certPath,
 		"-certfile", caPath,
 		"-passout", "pass:"+passphrase,
@@ -76,6 +101,8 @@ func GeneratePKCS12(cert []byte, key []byte, ca []byte, passphrase string) ([]by
 		return nil, err
 	}
 
+	tmpkey.Close() //nolint: errcheck // the deferred Close on an already-closed file is a no-op
+
 	// ca
 	tmpca, err := os.CreateTemp("", "tmpca")
 	if err != nil {
@@ -104,7 +131,7 @@ func GeneratePKCS12(cert []byte, key []byte, ca []byte, passphrase string) ([]by
 	// #nosec G307
 	defer tmpp12.Close() // nolint: errcheck
 
-	if err = GeneratePKCS12FromFiles(tmpp12.Name(), tmpcert.Name(), tmpkey.Name(), tmpca.Name(), passphrase); err != nil {
+	if err = GeneratePKCS12FromFiles(tmpp12.Name(), tmpcert.Name(), key, tmpca.Name(), passphrase); err != nil {
 		return nil, err
 	}
 

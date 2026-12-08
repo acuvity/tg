@@ -173,6 +173,9 @@ func GenerateCertificate(
 		return fmt.Errorf("unable to generate certificate: %s", err.Error())
 	}
 
+	// Kept for the p12 branch below: openssl needs the plaintext key.
+	decryptedPriv := priv
+
 	if password != "" {
 		priv, err = tglib.EncryptPrivateKey(priv, password)
 		if err != nil {
@@ -200,7 +203,7 @@ func GenerateCertificate(
 		if err = tglib.GeneratePKCS12FromFiles(
 			path.Join(out, name+".p12"),
 			certOut,
-			keyOut,
+			pem.EncodeToMemory(decryptedPriv),
 			signingCertPath,
 			p12Pass,
 		); err != nil {

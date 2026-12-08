@@ -20,6 +20,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"math/big"
 )
 
@@ -146,6 +147,21 @@ func Sign(
 		}
 	}
 
+	// The signing key is not necessarily the CSR subject key, and cfg
+	// defaults to ECDSAWithSHA384, which fails on an RSA signing key: fall
+	// back to the SHA384 algorithm of the signing key's family.
+	alg := cfg.signatureAlgorithm
+	switch signingPrivateKey.(type) {
+	case *rsa.PrivateKey:
+		if alg == x509.ECDSAWithSHA384 || alg == x509.ECDSAWithSHA256 || alg == x509.ECDSAWithSHA1 {
+			alg = x509.SHA384WithRSA
+		}
+	case *ecdsa.PrivateKey:
+		if alg == x509.SHA384WithRSA || alg == x509.SHA256WithRSA || alg == x509.SHA1WithRSA || alg == x509.SHA512WithRSA {
+			alg = x509.ECDSAWithSHA384
+		}
+	}
+
 	x509Cert := &x509.Certificate{
 		SerialNumber: sn,
 		Subject: pkix.Name{
@@ -169,6 +185,7 @@ func Sign(
 		NotBefore:             cfg.beginning,
 		PolicyIdentifiers:     cfg.policies,
 		IsCA:                  cfg.isCA,
+		SignatureAlgorithm:    alg,
 	}
 
 	if len(csr.ExtraExtensions) > 0 {
@@ -178,9 +195,26 @@ func Sign(
 	signerCert := x509Cert
 	if signingCertificate != nil {
 		if signingCertificate.KeyUsage&x509.KeyUsageCertSign == 0 {
-			fmt.Println("Warn: The given parent certificate should be used to sign certificates as it doesn't have correct key usage")
+			slog.Warn("the parent certificate should be used to sign certificates: it doesn't have the correct key usage", "certificate", signingCertificate.Subject.CommonName)
 		}
 		signerCert = signingCertificate
+	}
+
+	if strength, ok := publicKeyCNSAStrength(csr.PublicKey); !ok {
+		slog.Warn("the CSR subject public key is outside the CNSA 1.0 profiles", "key", strength)
+	}
+
+	if signingCertificate != nil {
+		if strength, ok := publicKeyCNSAStrength(signingCertificate.PublicKey); !ok {
+			slog.Warn("the signing certificate public key is outside the CNSA 1.0 profiles", "certificate", signingCertificate.Subject.CommonName, "key", strength)
+		}
+		if !signatureCNSAApproved(signingCertificate.SignatureAlgorithm) {
+			slog.Warn("the signing certificate is signed with a weak algorithm", "certificate", signingCertificate.Subject.CommonName, "algorithm", signingCertificate.SignatureAlgorithm)
+		}
+	}
+
+	if strength, ok := privateKeyCNSAStrength(signingPrivateKey); !ok {
+		slog.Warn("the signing private key is outside the CNSA 1.0 profiles", "key", strength)
 	}
 
 	x509Cert.AuthorityKeyId = signerCert.SubjectKeyId

@@ -20,6 +20,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"os"
 )
 
@@ -75,7 +76,9 @@ func Issue(subject pkix.Name, options ...IssueOption) (*pem.Block, *pem.Block, e
 }
 
 // Verify verifies the given certificate is signed by the given other certificate, and that
-// the other certificate has the correct required key usage.
+// the other certificate has the correct required key usage. Beyond the signature check, it
+// warns through slog at Warn level when the leaf or a signing certificate is
+// outside the CNSA 1.0 profiles.
 func Verify(signingCertPEMData []byte, certPEMData []byte, keyUsages []x509.ExtKeyUsage) error {
 
 	roots := x509.NewCertPool()
@@ -106,6 +109,9 @@ func Verify(signingCertPEMData []byte, certPEMData []byte, keyUsages []x509.ExtK
 	); err != nil {
 		return fmt.Errorf("unable to verify child certificate: %w", err)
 	}
+
+	checkCertificateCNSA(x509Cert)
+	checkSignersCNSA(x509Cert, signingCertPEMData)
 
 	return nil
 }
@@ -199,12 +205,10 @@ func ReadCertificates(certPemBytes []byte, keyPemBytes []byte, password string) 
 		return nil, nil, fmt.Errorf("multiple private keys found: this is not supported")
 	}
 
-	if x509.IsEncryptedPEMBlock(keyBlock) { //nolint: staticcheck // This is deprecated but Go does not provide any alternative yet
-		var err error
-		keyBlock, err = DecryptPrivateKey(keyBlock, password)
-		if err != nil {
-			return nil, nil, err
-		}
+	// Unconditional: DecryptPrivateKey handles the CSA, legacy RFC 1423 and plaintext formats alike.
+	keyBlock, err := DecryptPrivateKey(keyBlock, password)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	cert, err := tls.X509KeyPair(certPemBytes, pem.EncodeToMemory(keyBlock))
@@ -348,4 +352,47 @@ func CertToPEM(cert *x509.Certificate) (*pem.Block, error) {
 		Type:  "CERTIFICATE",
 		Bytes: cert.Raw,
 	}, nil
+}
+
+// checkCertificateCNSA warns if the certificate is outside the CNSA 1.0 profiles.
+func checkCertificateCNSA(cert *x509.Certificate) {
+
+	if strength, ok := publicKeyCNSAStrength(cert.PublicKey); !ok {
+		slog.Warn("the certificate is outside the CNSA 1.0 profiles", "certificate", cert.Subject.CommonName, "key", strength)
+	}
+
+	if !signatureCNSAApproved(cert.SignatureAlgorithm) {
+		slog.Warn("the certificate is signed with a weak algorithm", "certificate", cert.Subject.CommonName, "algorithm", cert.SignatureAlgorithm)
+	}
+}
+
+// checkSignersCNSA warns about the CNSA 1.0 strength of every certificate in
+// signingCertPEMData that directly signed cert. The signers are decoded from
+// the PEM data rather than read back from the verification pool:
+// CertPool.Subjects returns DER subject RDNs, not certificate bytes.
+func checkSignersCNSA(cert *x509.Certificate, signingCertPEMData []byte) {
+
+	rest := signingCertPEMData
+	for {
+
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return
+		}
+
+		if block.Type != certificateHeader {
+			continue
+		}
+
+		rootCert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+
+		// cert itself is already checked by checkCertificateCNSA.
+		if !rootCert.Equal(cert) && cert.CheckSignatureFrom(rootCert) == nil {
+			checkCertificateCNSA(rootCert)
+		}
+	}
 }

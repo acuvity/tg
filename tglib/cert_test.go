@@ -38,7 +38,7 @@ func TestIssue(t *testing.T) {
 		Convey("Then cert should not be correct", func() {
 			So(cacert, ShouldNotBeNil)
 			x509cert, _ := ParseCertificate(pem.EncodeToMemory(cacert))
-			So(x509cert.SignatureAlgorithm, ShouldEqual, x509.ECDSAWithSHA256)
+			So(x509cert.SignatureAlgorithm, ShouldEqual, x509.ECDSAWithSHA384)
 			So(x509cert.PublicKeyAlgorithm, ShouldEqual, x509.ECDSA)
 			So(x509cert.Subject.CommonName, ShouldEqual, "my-ca")
 		})
@@ -159,7 +159,7 @@ func TestIssue(t *testing.T) {
 		Convey("Then cert should not be correct", func() {
 			So(cert, ShouldNotBeNil)
 			x509cert, _ := ParseCertificate(pem.EncodeToMemory(cert))
-			So(x509cert.SignatureAlgorithm, ShouldEqual, x509.SHA256WithRSA)
+			So(x509cert.SignatureAlgorithm, ShouldEqual, x509.SHA384WithRSA)
 			So(x509cert.PublicKeyAlgorithm, ShouldEqual, x509.RSA)
 			So(x509cert.Subject.CommonName, ShouldEqual, "my-ca")
 		})

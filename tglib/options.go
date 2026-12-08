@@ -161,7 +161,8 @@ func OptIssueEmailAddresses(emails []string) IssueOption {
 	}
 }
 
-// OptIssueAlgorithmECDSA configures the certificate to use ECDSA with SHA384 P256 curve.
+// OptIssueAlgorithmECDSA configures the certificate to use ECDSA with
+// SHA384 on curve P-384.
 func OptIssueAlgorithmECDSA() IssueOption {
 	return func(cfg *issueCfg) {
 		OptIssueKeyGenerator(ECPrivateKeyGenerator)(cfg)
@@ -170,7 +171,8 @@ func OptIssueAlgorithmECDSA() IssueOption {
 	}
 }
 
-// OptIssueAlgorithmRSA configures the certificate to use 2048-bits RSA with SHA384 signature
+// OptIssueAlgorithmRSA configures the certificate to use 3072-bits RSA with
+// a SHA384 signature.
 func OptIssueAlgorithmRSA() IssueOption {
 	return func(cfg *issueCfg) {
 		OptIssueKeyGenerator(RSAPrivateKeyGenerator)(cfg)
