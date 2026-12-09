@@ -12,7 +12,9 @@
 package tglib
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,6 +24,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"os"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -87,8 +90,27 @@ func requireNoError(t *testing.T, err error) {
 	}
 }
 
+// privateKeyEqual reports whether two private keys are identical, by
+// comparing their PKCS#8 DER encodings. (The raw ecdsa.PrivateKey.D and
+// rsa.PrivateKey.N fields are deprecated.)
+func privateKeyEqual(a, b crypto.PrivateKey) (bool, error) {
+
+	da, err := x509.MarshalPKCS8PrivateKey(a)
+	if err != nil {
+		return false, err
+	}
+
+	db, err := x509.MarshalPKCS8PrivateKey(b)
+	if err != nil {
+		return false, err
+	}
+
+	return bytes.Equal(da, db), nil
+}
+
 // encryptPEMBlockLegacy encrypts the given block with the legacy RFC 1423
-// format (x509.EncryptPEMBlock), as produced by tg before the CSA envelope.
+// format (x509.EncryptPEMBlock), as produced by tg before the encrypted
+// PKCS#8 format.
 func encryptPEMBlockLegacy(t *testing.T, block *pem.Block, password string) *pem.Block {
 
 	t.Helper()
@@ -173,15 +195,15 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 		block, err := KeyToPEM(key)
 		So(err, ShouldBeNil)
 
-		Convey("When I encrypt it with the CSA envelope", func() {
+		Convey("When I encrypt it in the encrypted PKCS#8 format", func() {
 			enc, err := EncryptPrivateKey(block, "secret")
 
 			Convey("Then err should be nil", func() {
 				So(err, ShouldBeNil)
 			})
 
-			Convey("Then the block should carry the CSA header", func() {
-				So(enc.Type, ShouldEqual, csencryptedPrivateKeyHeader)
+			Convey("Then the block should carry the encrypted PKCS#8 header", func() {
+				So(enc.Type, ShouldEqual, encryptedPrivateKeyHeader)
 			})
 
 			Convey("When I decrypt it with the right password", func() {
@@ -191,8 +213,8 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 					So(err, ShouldBeNil)
 				})
 
-				Convey("Then the original block type should be restored", func() {
-					So(dec.Type, ShouldEqual, ecPrivateKeyHeader)
+				Convey("Then the decrypted block should be PKCS#8", func() {
+					So(dec.Type, ShouldEqual, privateKeyHeader)
 				})
 
 				Convey("Then the decrypted key should equal the original key", func() {
@@ -201,7 +223,9 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 
 					decEC, ok := decKey.(*ecdsa.PrivateKey)
 					So(ok, ShouldBeTrue)
-					So(decEC.D.Cmp(key.(*ecdsa.PrivateKey).D), ShouldEqual, 0)
+					equal, err := privateKeyEqual(decEC, key)
+					So(err, ShouldBeNil)
+					So(equal, ShouldBeTrue)
 				})
 			})
 
@@ -220,8 +244,8 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 					So(err, ShouldBeNil)
 				})
 
-				Convey("Then it should still be CSA encrypted", func() {
-					So(reEnc.Type, ShouldEqual, csencryptedPrivateKeyHeader)
+				Convey("Then it should still be encrypted PKCS#8", func() {
+					So(reEnc.Type, ShouldEqual, encryptedPrivateKeyHeader)
 				})
 
 				Convey("When I decrypt the re-encrypted key", func() {
@@ -234,7 +258,9 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 					Convey("Then the original key should be recovered", func() {
 						decKey, err := PEMToKey(dec)
 						So(err, ShouldBeNil)
-						So(decKey.(*ecdsa.PrivateKey).D.Cmp(key.(*ecdsa.PrivateKey).D), ShouldEqual, 0)
+						equal, err := privateKeyEqual(decKey, key)
+						So(err, ShouldBeNil)
+						So(equal, ShouldBeTrue)
 					})
 				})
 			})
@@ -243,8 +269,8 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 				_, err := EncryptPrivateKey(enc, "not-secret")
 
 				Convey("Then err should not be nil", func() {
-					// Re-encrypting a CSA block decrypts it first, so the
-					// wrong password must be reported.
+					// Re-encrypting an encrypted block decrypts it first,
+					// so the wrong password must be reported.
 					So(err, ShouldNotBeNil)
 				})
 			})
@@ -280,7 +306,7 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 		block, err := KeyToPEM(key)
 		So(err, ShouldBeNil)
 
-		Convey("When I encrypt and decrypt it with the CSA envelope", func() {
+		Convey("When I encrypt and decrypt it in the encrypted PKCS#8 format", func() {
 			enc, err := EncryptPrivateKey(block, "secret")
 			So(err, ShouldBeNil)
 
@@ -290,8 +316,8 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 				So(err, ShouldBeNil)
 			})
 
-			Convey("Then the RSA block type should be restored", func() {
-				So(dec.Type, ShouldEqual, rsaPrivateKeyHeader)
+			Convey("Then the decrypted RSA block should be PKCS#8", func() {
+				So(dec.Type, ShouldEqual, privateKeyHeader)
 			})
 
 			Convey("Then the decrypted key should equal the original key", func() {
@@ -300,7 +326,9 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 
 				decRSA, ok := decKey.(*rsa.PrivateKey)
 				So(ok, ShouldBeTrue)
-				So(decRSA.N.Cmp(key.(*rsa.PrivateKey).N), ShouldEqual, 0)
+				equal, err := privateKeyEqual(decRSA, key)
+				So(err, ShouldBeNil)
+				So(equal, ShouldBeTrue)
 			})
 		})
 	})
@@ -318,7 +346,7 @@ func TestEncryptDecryptPrivateKey(t *testing.T) {
 			Bytes: pkcs8,
 		}
 
-		Convey("When I encrypt and decrypt it with the CSA envelope", func() {
+		Convey("When I encrypt and decrypt it in the encrypted PKCS#8 format", func() {
 			enc, err := EncryptPrivateKey(block, "secret")
 			So(err, ShouldBeNil)
 
@@ -368,7 +396,9 @@ func TestDecryptPrivateKeyLegacy(t *testing.T) {
 			Convey("Then the decrypted key should parse", func() {
 				decKey, err := PEMToKey(dec)
 				So(err, ShouldBeNil)
-				So(decKey.(*ecdsa.PrivateKey).D.Cmp(key.(*ecdsa.PrivateKey).D), ShouldEqual, 0)
+				equal, err := privateKeyEqual(decKey, key)
+				So(err, ShouldBeNil)
+				So(equal, ShouldBeTrue)
 			})
 
 			Convey("Then a legacy format warning should have been issued", func() {
@@ -385,8 +415,8 @@ func TestDecryptPrivateKeyLegacy(t *testing.T) {
 				So(err, ShouldBeNil)
 			})
 
-			Convey("Then it should be upgraded to the CSA format", func() {
-				So(enc.Type, ShouldEqual, csencryptedPrivateKeyHeader)
+			Convey("Then it should be upgraded to the encrypted PKCS#8 format", func() {
+				So(enc.Type, ShouldEqual, encryptedPrivateKeyHeader)
 			})
 
 			Convey("When I decrypt the upgraded key", func() {
@@ -399,7 +429,9 @@ func TestDecryptPrivateKeyLegacy(t *testing.T) {
 				Convey("Then the original key should be recovered", func() {
 					decKey, err := PEMToKey(dec)
 					So(err, ShouldBeNil)
-					So(decKey.(*ecdsa.PrivateKey).D.Cmp(key.(*ecdsa.PrivateKey).D), ShouldEqual, 0)
+					equal, err := privateKeyEqual(decKey, key)
+					So(err, ShouldBeNil)
+					So(equal, ShouldBeTrue)
 				})
 			})
 		})
@@ -417,23 +449,95 @@ func TestDecryptPrivateKeyTampered(t *testing.T) {
 	enc, err := EncryptPrivateKey(block, "secret")
 	requireNoError(t, err)
 
-	Convey("Given a CSA encrypted private key", t, func() {
+	Convey("Given an encrypted PKCS#8 private key", t, func() {
 
 		Convey("When a byte of the KDF salt is flipped", func() {
 			tampered := *enc
 			tampered.Bytes = make([]byte, len(enc.Bytes))
 			copy(tampered.Bytes, enc.Bytes)
-			// The salt sits right after the SEQUENCE, version and KDF OID
-			// headers of the envelope: SEQUENCE(2) + version(3) + OID(11) +
-			// OCTET STRING header(2).
-			tampered.Bytes[20] ^= 0xFF
+
+			// The salt is the first 32-byte OCTET STRING after the PBKDF2 OID.
+			pbkdf2OID := []byte{0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x0C}
+			i := bytes.Index(tampered.Bytes, pbkdf2OID)
+			if i < 0 {
+				t.Fatal("PBKDF2 OID not found in the encrypted key")
+			}
+
+			j := i + bytes.Index(tampered.Bytes[i:], []byte{0x04, 0x20})
+			if j < i {
+				t.Fatal("KDF salt not found in the encrypted key")
+			}
+
+			tampered.Bytes[j+2] ^= 0xFF
 
 			_, err := DecryptPrivateKey(&tampered, "secret")
 
 			Convey("Then err should not be nil", func() {
-				// The salt is part of the authenticated header, so the GCM
-				// tag check must fail even though the password is correct.
+				// The salt feeds the KDF, so a flipped byte derives a
+				// different key. Unlike an AEAD there is no authentication
+				// tag: the corruption surfaces as a PKCS#7 padding failure.
 				So(err, ShouldNotBeNil)
+			})
+		})
+
+		Convey("When the encryption scheme OID is corrupted", func() {
+			tampered := *enc
+			tampered.Bytes = make([]byte, len(enc.Bytes))
+			copy(tampered.Bytes, enc.Bytes)
+
+			// The full AES-256-CBC OID element, with its last byte (42)
+			// flipped to an unknown value.
+			aes256CBCOID := []byte{0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2A}
+			i := bytes.Index(tampered.Bytes, aes256CBCOID)
+			if i < 0 {
+				t.Fatal("AES-256-CBC OID not found in the encrypted key")
+			}
+
+			tampered.Bytes[i+len(aes256CBCOID)-1] ^= 0x01
+
+			_, err := DecryptPrivateKey(&tampered, "secret")
+
+			Convey("Then err should not be nil", func() {
+				So(err, ShouldNotBeNil)
+			})
+		})
+	})
+}
+
+func TestDecryptPrivateKeyOpenSSLFixture(t *testing.T) {
+
+	encrypted, err := os.ReadFile("./fixtures/openssl-pkcs8-key-encrypted.pem")
+	requireNoError(t, err)
+
+	plaintext, err := os.ReadFile("./fixtures/openssl-pkcs8-key.pem")
+	requireNoError(t, err)
+
+	Convey("Given a private key encrypted by OpenSSL (PBES2, PBKDF2-SHA256, AES-256-CBC)", t, func() {
+
+		Convey("When I decrypt it with tglib", func() {
+			dec, err := DecryptPrivateKeyPEM(encrypted, "openssl-fixture")
+
+			Convey("Then err should be nil", func() {
+				So(err, ShouldBeNil)
+			})
+
+			Convey("Then the decrypted key should equal the plaintext fixture", func() {
+				decKey, err := PEMToKey(dec)
+				So(err, ShouldBeNil)
+
+				plainBlock, _ := pem.Decode(plaintext)
+				refKey, err := PEMToKey(plainBlock)
+				So(err, ShouldBeNil)
+
+				decEC, ok := decKey.(*ecdsa.PrivateKey)
+				So(ok, ShouldBeTrue)
+
+				refEC, ok := refKey.(*ecdsa.PrivateKey)
+				So(ok, ShouldBeTrue)
+
+				equal, err := privateKeyEqual(decEC, refEC)
+				So(err, ShouldBeNil)
+				So(equal, ShouldBeTrue)
 			})
 		})
 	})
@@ -476,9 +580,9 @@ func TestEncryptDecryptPrivateKeyErrors(t *testing.T) {
 	})
 }
 
-func TestReadCertificatesCSA(t *testing.T) {
+func TestReadCertificatesEncryptedPrivateKey(t *testing.T) {
 
-	certBlock, keyBlock, err := Issue(pkix.Name{CommonName: "csa-test"})
+	certBlock, keyBlock, err := Issue(pkix.Name{CommonName: "encrypted-key-test"})
 	requireNoError(t, err)
 
 	certPEM := pem.EncodeToMemory(certBlock)
@@ -487,7 +591,7 @@ func TestReadCertificatesCSA(t *testing.T) {
 	requireNoError(t, err)
 	encKeyPEM := pem.EncodeToMemory(encKey)
 
-	Convey("Given a certificate and a CSA encrypted private key", t, func() {
+	Convey("Given a certificate and an encrypted PKCS#8 private key", t, func() {
 
 		Convey("When I read them with the right password", func() {
 			certs, key, err := ReadCertificates(certPEM, encKeyPEM, "secret")
@@ -498,7 +602,7 @@ func TestReadCertificatesCSA(t *testing.T) {
 
 			Convey("Then the certificate should be readable", func() {
 				So(len(certs), ShouldEqual, 1)
-				So(certs[0].Subject.CommonName, ShouldEqual, "csa-test")
+				So(certs[0].Subject.CommonName, ShouldEqual, "encrypted-key-test")
 			})
 
 			Convey("Then the key should be readable", func() {

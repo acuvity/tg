@@ -205,7 +205,7 @@ func ReadCertificates(certPemBytes []byte, keyPemBytes []byte, password string) 
 		return nil, nil, fmt.Errorf("multiple private keys found: this is not supported")
 	}
 
-	// Unconditional: DecryptPrivateKey handles the CSA, legacy RFC 1423 and plaintext formats alike.
+	// Unconditional: DecryptPrivateKey handles the encrypted PKCS#8, legacy RFC 1423 and plaintext formats alike.
 	keyBlock, err := DecryptPrivateKey(keyBlock, password)
 	if err != nil {
 		return nil, nil, err

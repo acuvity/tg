@@ -20,9 +20,9 @@ import (
 )
 
 // GeneratePKCS12FromFiles generates a full PKCS certificate based on the
-// input files. The private key is passed as PEM bytes because openssl cannot
-// decrypt an encrypted key file without -passin and cannot read the CSA
-// envelope format.
+// input files. The private key is passed as plaintext PEM bytes because
+// openssl pkcs12 reads the key file directly and this call gives it no
+// passphrase to decrypt an encrypted key with.
 func GeneratePKCS12FromFiles(out, certPath string, keyPEM []byte, caPath, passphrase string) error {
 
 	// Some install like Docker Scratch doesn't have /tmp folder
